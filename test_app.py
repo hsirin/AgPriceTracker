@@ -1132,8 +1132,8 @@ def test_ahlatci_sources_in_kaynaklar_json_have_marka_ahlatci():
     expected = {
         "ahlatci_10g": (10, "https://www.ahlatcistore.com.tr/urun/ahlatci-10-gram-gumus-kulce"),
         "ahlatci_20g": (20, "https://www.ahlatcistore.com.tr/urun/ahlatci-20-gram-gumus-kulce"),
-        "ahlatci_50g": (50, "https://www.ahlatcistore.com.tr/urun/ahlatci-50-gram-gumus-kulce"),
-        "ahlatci_100g": (100, "https://www.ahlatcistore.com.tr/urun/ahlatci-100-gram-gumus-kulce"),
+        "ahlatci_50g": (50, "https://www.ahlatcistore.com.tr/urun/50-gram-kulce-gumus"),
+        "ahlatci_100g": (100, "https://www.ahlatcistore.com.tr/urun/100-gram-kulce-gumus"),
     }
     for kid, (gram, url) in expected.items():
         assert kid in by_id, f"Missing {kid}"
