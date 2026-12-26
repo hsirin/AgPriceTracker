@@ -913,8 +913,8 @@ def test_pages_workflow_yaml_structure():
             "pages: write",
             "id-token: write",
             "python build_pages.py --output site",
-            "actions/upload-pages-artifact@v3",
-            "actions/deploy-pages@v4",
+            "actions/upload-pages-artifact@v5",
+            "actions/deploy-pages@v5",
         ):
             assert snippet in content, f"Missing expected workflow snippet: {snippet}"
 
