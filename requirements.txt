@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+beautifulsoup4
+openpyxl
+requests
+playwright
+httpx
+pytest

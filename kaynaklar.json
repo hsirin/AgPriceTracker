@@ -1,0 +1,252 @@
+{
+  "ayarlar": {
+    "referans_id": "nadirgold_50g",
+    "bekleme_kilidi_sn": 60,
+    "birim": "gram_tl",
+    "varsayilan_fiyat_tipi": "satis",
+    "odeme_secenegi": "kredi_karti_tek_cekim",
+    "teslimat_secenegi": "sigortali_kargo"
+  },
+  "kaynaklar": [
+    {
+      "id": "nadirgold_50g",
+      "ad": "NadirGold 50g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 50,
+      "url": "https://www.nadirgold.com/nadir-gold-50gr-kulce-gumus",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "50g referans kaynak"
+    },
+    {
+      "id": "harem_50g",
+      "ad": "Harem Altın 50g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 50,
+      "url": "https://www.e-haremaltin.com/50-gram-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "50g kıyaslama kaynağı"
+    },
+    {
+      "id": "rima_50g",
+      "ad": "Rima Gold 50g NadirGold Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 50,
+      "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "gel-al",
+        "gel al",
+        "mağazadan teslim",
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "Sadece kredi kartı + sigortalı kargo; gel-al hariç"
+    },
+    {
+      "id": "harem_100g",
+      "ad": "Harem Altın 100g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 100,
+      "url": "https://www.e-haremaltin.com/100-gram-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "100g kredi kartı tek çekim"
+    },
+    {
+      "id": "harem_250g",
+      "ad": "Harem Altın 250g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 250,
+      "url": "https://www.e-haremaltin.com/250-gram-gumus-kulce-1",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "250g kredi kartı tek çekim"
+    },
+    {
+      "id": "harem_500g",
+      "ad": "Harem Altın 500g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 500,
+      "url": "https://www.e-haremaltin.com/500-gram-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "500g kredi kartı tek çekim"
+    },
+    {
+      "id": "nadirgold_100g",
+      "ad": "NadirGold 100g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 100,
+      "url": "https://www.nadirgold.com/nadirgold-100-gr-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "100g tek çekim fiyatı"
+    },
+    {
+      "id": "nadirgold_250g",
+      "ad": "NadirGold 250g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 250,
+      "url": "https://www.nadirgold.com/nadirgold-250-gr-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "250g tek çekim fiyatı"
+    },
+    {
+      "id": "nadirgold_500g",
+      "ad": "NadirGold 500g Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 500,
+      "url": "https://www.nadirgold.com/nadirgold-500-gr-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "500g tek çekim fiyatı"
+    },
+    {
+      "id": "rima_100g",
+      "ad": "Rima Gold 100g NadirGold Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 100,
+      "url": "https://rimagold.com.tr/urunler/nadirgold-100-gr-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "gel-al",
+        "gel al",
+        "mağazadan teslim",
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "100g sigortalı kargo + k.kartı; gel-al hariç"
+    },
+    {
+      "id": "rima_250g",
+      "ad": "Rima Gold 250g NadirGold Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 250,
+      "url": "https://rimagold.com.tr/urunler/nadirgold-250-gr-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "gel-al",
+        "gel al",
+        "mağazadan teslim",
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "250g sigortalı kargo + k.kartı; gel-al hariç"
+    },
+    {
+      "id": "rima_500g",
+      "ad": "Rima Gold 500g NadirGold Gümüş Külçe",
+      "marka": "Nadir Metal Rafineri",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 500,
+      "url": "https://rimagold.com.tr/urunler/nadirgold-500-gr-gumus-kulce",
+      "cekme_yontemi": "playwright",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "gel-al",
+        "gel al",
+        "mağazadan teslim",
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "500g sigortalı kargo + k.kartı; gel-al hariç"
+    }
+  ]
+}
