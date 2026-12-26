@@ -1251,4 +1251,86 @@ def test_init_db_migrates_legacy_table_and_exports_marka(tmp_path, monkeypatch):
         assert row_map["nadirgold_50g"] == "Nadir Metal Rafineri"
 
 
+def test_cloudflare_challenge_detection_and_fast_exit():
+    kaynak = {
+        "id": "rima_50g",
+        "ad": "Rima Gold 50g NadirGold Gümüş Külçe",
+        "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
+        "haric_tut": ["gel-al", "havale", "eft"],
+    }
+    expected_msg = "Cloudflare doğrulaması gerekli (yerel/headless=0 dene)"
+
+    samples = [
+        "<html><head><title>Just a moment...</title></head><body>Checking</body></html>",
+        "<html><body><div id='cf-browser-verification'>Please wait</div></body></html>",
+        "<html><body><p>Verify you are human by completing the action below.</p></body></html>",
+    ]
+    for sample in samples:
+        price, reason = panel.extract_price_from_html(sample, kaynak)
+        assert price is None
+        assert reason == expected_msg
+
+    logs = []
+    behaviors = [
+        {"html": samples[0]},
+        {"html": "<html><body>Should not reach attempt 2</body></html>"},
+    ]
+    fake_sp = _make_fake_sync_playwright(behaviors, logs)
+    fake_mod = SimpleNamespace(sync_playwright=fake_sp)
+    with patch.dict(sys.modules, {"playwright.sync_api": fake_mod}):
+        out_html = panel.fetch_html_playwright(
+            kaynak["url"], kaynak=kaynak, max_retries=3, retry_delay_sec=0
+        )
+
+    assert "Just a moment" in out_html
+    assert len(logs) == 1
+    assert ("page.close",) in logs[0]
+    assert ("context.close",) in logs[0]
+    assert ("browser.close",) in logs[0]
+
+
+def test_playwright_headless_env_and_param(monkeypatch):
+    seen_headless = []
+
+    def _make_sp():
+        def _sync_pw():
+            class _CM:
+                def __enter__(self):
+                    events = []
+                    page = _FakePage({"html": "<html><body>ok</body></html>"}, events)
+                    ctx = _FakeContext(page, events)
+                    browser = _FakeBrowser(ctx, events)
+
+                    def _launch(headless=True):
+                        seen_headless.append(headless)
+                        return browser
+
+                    return SimpleNamespace(chromium=SimpleNamespace(launch=_launch))
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+            return _CM()
+
+        return _sync_pw
+
+    fake_mod = SimpleNamespace(sync_playwright=_make_sp())
+    with patch.dict(sys.modules, {"playwright.sync_api": fake_mod}):
+        monkeypatch.delenv("PLAYWRIGHT_HEADLESS", raising=False)
+        panel.fetch_html_playwright("https://example.com", max_retries=1, retry_delay_sec=0)
+
+        monkeypatch.setenv("PLAYWRIGHT_HEADLESS", "0")
+        panel.fetch_html_playwright("https://example.com", max_retries=1, retry_delay_sec=0)
+
+        monkeypatch.setenv("PLAYWRIGHT_HEADLESS", "1")
+        panel.fetch_html_playwright("https://example.com", max_retries=1, retry_delay_sec=0)
+
+        panel.fetch_html_playwright(
+            "https://example.com", max_retries=1, retry_delay_sec=0, headless=False
+        )
+
+    assert seen_headless == [True, False, True, False]
+
+
+
 

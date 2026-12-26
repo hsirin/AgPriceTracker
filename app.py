@@ -1,4 +1,4 @@
-import json, re, sqlite3, time
+import json, os, re, sqlite3, time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,6 +92,29 @@ def _is_cloudflare_block(html: str) -> bool:
     return "cloudflare" in norm and "unable to access" in norm
 
 
+def _is_cloudflare_challenge(html: str) -> bool:
+    if not html:
+        return False
+    norm = _norm_tr(html)
+    return any(
+        marker in norm
+        for marker in (
+            "just a moment",
+            "cf-browser-verification",
+            "verify you are human",
+        )
+    )
+
+
+def _resolve_playwright_headless(headless: bool | None = None) -> bool:
+    if headless is not None:
+        return bool(headless)
+    raw = os.getenv("PLAYWRIGHT_HEADLESS", "1").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return True
+
+
 def _is_excluded_record(row: dict) -> bool:
     """Defense-in-depth exclusion check for /kayitlar summary rows."""
     ad = row.get("ad") or ""
@@ -166,6 +189,8 @@ def parse_price_tl(text: str):
 
 
 def extract_price_from_html(html: str, kaynak: dict):
+    if _is_cloudflare_challenge(html):
+        return None, "Cloudflare doğrulaması gerekli (yerel/headless=0 dene)"
     if _is_cloudflare_block(html):
         return None, "Cloudflare engeli (bulut IP)"
 
@@ -471,12 +496,13 @@ def _browser_is_connected(browser) -> bool:
 
 
 class _LazyPlaywrightBrowser:
-    """Lazily launches and reuses a single headless Chromium browser across a batch."""
+    """Lazily launches and reuses a single Chromium browser across a batch."""
 
-    def __init__(self):
+    def __init__(self, headless: bool | None = None):
         self._cm = None
         self._pw = None
         self._browser = None
+        self._headless = headless
 
     def __enter__(self):
         return self
@@ -490,7 +516,9 @@ class _LazyPlaywrightBrowser:
 
             self._cm = sync_playwright()
             self._pw = self._cm.__enter__()
-        self._browser = self._pw.chromium.launch(headless=True)
+        self._browser = self._pw.chromium.launch(
+            headless=_resolve_playwright_headless(self._headless)
+        )
         return self._browser
 
     def _close_browser(self):
@@ -572,11 +600,13 @@ def fetch_html_playwright(
     wait_timeout_ms: int = 15000,
     retry_delay_sec: float = 1.5,
     browser=None,
+    headless: bool | None = None,
 ) -> str:
     k = kaynak or {}
     max_retries = max(1, int(k.get("playwright_retry", max_retries) or max_retries))
     nav_timeout_ms = int(k.get("playwright_timeout_ms", nav_timeout_ms) or nav_timeout_ms)
     wait_timeout_ms = int(k.get("playwright_wait_ms", wait_timeout_ms) or wait_timeout_ms)
+    use_headless = _resolve_playwright_headless(headless)
 
     kid_norm = _norm_tr(k.get("id", ""))
     url_norm = _norm_tr(url)
@@ -637,7 +667,7 @@ def fetch_html_playwright(
                 local_browser = None
                 with sync_playwright() as p:
                     try:
-                        local_browser = p.chromium.launch(headless=True)
+                        local_browser = p.chromium.launch(headless=use_headless)
                         html = _run_playwright_page(
                             browser=local_browser,
                             url=url,
@@ -653,7 +683,7 @@ def fetch_html_playwright(
                                 pass
 
             if html and html.strip():
-                if _is_cloudflare_block(html):
+                if _is_cloudflare_challenge(html) or _is_cloudflare_block(html):
                     return html
                 if kaynak is None:
                     return html
@@ -689,15 +719,22 @@ def check_source(kaynak: dict, browser=None, browser_provider=None):
                 timeout=15,
                 headers={"User-Agent": PLAYWRIGHT_USER_AGENT},
             )
-            if r.status_code == 200 and r.text.strip() and not _is_cloudflare_block(r.text):
+            if (
+                r.status_code == 200
+                and r.text.strip()
+                and not _is_cloudflare_block(r.text)
+                and not _is_cloudflare_challenge(r.text)
+            ):
                 price, reason = extract_price_from_html(r.text, kaynak)
                 if price is not None:
                     return price + ek_maliyet, reason
                 err_reason = reason
                 if method == "requests":
                     return None, reason
-            elif r.status_code == 404 and not _is_cloudflare_block(r.text):
+            elif r.status_code == 404 and not _is_cloudflare_block(r.text) and not _is_cloudflare_challenge(r.text):
                 return None, "HTTP 404"
+            elif _is_cloudflare_challenge(r.text):
+                err_reason = "Cloudflare doğrulaması gerekli (yerel/headless=0 dene)"
             elif _is_cloudflare_block(r.text):
                 err_reason = "Cloudflare engeli (HTTP)"
             else:
