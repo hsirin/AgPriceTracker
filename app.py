@@ -64,6 +64,17 @@ def _is_nadir_source(kaynak_id: str = "", url: str = "", ad: str = "") -> bool:
     )
 
 
+def _is_cloudflare_block(html: str) -> bool:
+    if not html:
+        return False
+    norm = _norm_tr(html)
+    if "attention required! | cloudflare" in norm:
+        return True
+    if "sorry, you have been blocked" in norm:
+        return True
+    return "cloudflare" in norm and "unable to access" in norm
+
+
 def _is_excluded_record(row: dict) -> bool:
     """Defense-in-depth exclusion check for /kayitlar summary rows."""
     ad = row.get("ad") or ""
@@ -135,6 +146,9 @@ def parse_price_tl(text: str):
 
 
 def extract_price_from_html(html: str, kaynak: dict):
+    if _is_cloudflare_block(html):
+        return None, "Cloudflare engeli (bulut IP)"
+
     exclude_terms = []
     for raw_term in list(kaynak.get("haric_tut", [])) + list(DEFAULT_EXCLUDE_TERMS):
         norm_term = _norm_tr(raw_term)
@@ -436,6 +450,8 @@ def fetch_html_playwright(
                             pass
 
             if html and html.strip():
+                if _is_cloudflare_block(html):
+                    return html
                 if kaynak is None:
                     return html
                 price, reason = extract_price_from_html(html, kaynak)

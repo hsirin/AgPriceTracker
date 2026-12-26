@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -681,3 +682,239 @@ def test_export_xlsx_and_kontrol_cooldown(real_db_env, monkeypatch):
             r2 = client.post("/kontrol")
             assert r2.status_code == 429
             assert "Bekleme kilidi aktif" in r2.json()["detail"]
+
+
+def test_cloudflare_block_detection_and_fast_exit():
+    cf_html = """
+    <html>
+      <head><title>Attention Required! | Cloudflare</title></head>
+      <body>
+        <h1>Sorry, you have been blocked</h1>
+        <p>You are unable to access rimagold.com.tr</p>
+      </body>
+    </html>
+    """
+    kaynak = {
+        "id": "rima_50g",
+        "ad": "Rima Gold 50g NadirGold Gümüş Külçe",
+        "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
+        "haric_tut": ["gel-al", "havale", "eft"],
+    }
+    price, reason = panel.extract_price_from_html(cf_html, kaynak)
+    assert price is None
+    assert reason == "Cloudflare engeli (bulut IP)"
+
+    logs = []
+    behaviors = [
+        {"html": cf_html},
+        {"html": "<html><body>Should not reach attempt 2</body></html>"},
+    ]
+    fake_sp = _make_fake_sync_playwright(behaviors, logs)
+    fake_mod = SimpleNamespace(sync_playwright=fake_sp)
+    with patch.dict(sys.modules, {"playwright.sync_api": fake_mod}):
+        out_html = panel.fetch_html_playwright(
+            kaynak["url"], kaynak=kaynak, max_retries=3, retry_delay_sec=0
+        )
+
+    assert "Cloudflare" in out_html
+    assert len(logs) == 1, "Playwright must stop after 1 attempt on Cloudflare block"
+    assert ("page.close",) in logs[0]
+    assert ("context.close",) in logs[0]
+    assert ("browser.close",) in logs[0]
+
+
+def test_build_pages_outputs_and_static_frontend_xss_safe(tmp_path):
+    import build_pages
+
+    seeded = [
+        {
+            "id": 1,
+            "ts": "2026-12-26 08:00:00",
+            "kaynak_id": "harem_50g",
+            "ad": "Harem Altın 50g Gümüş Külçe",
+            "gram": 50.0,
+            "fiyat_tl": 6706.71,
+            "gram_tl": 134.1342,
+            "durum": "OK",
+            "not_msg": "OK (#credit-card-price)",
+        },
+        {
+            "id": 2,
+            "ts": "2026-12-26 08:00:00",
+            "kaynak_id": "nadirgold_50g",
+            "ad": "<img src=x onerror=alert(1)> NadirGold 50g",
+            "gram": 50.0,
+            "fiyat_tl": 5121.50,
+            "gram_tl": 102.43,
+            "durum": "OK",
+            "not_msg": "<script>alert(2)</script>",
+        },
+        {
+            "id": 3,
+            "ts": "2026-12-26 08:00:00",
+            "kaynak_id": "rima_50g",
+            "ad": "Rima Gold 50g Gel-Al",
+            "gram": 50.0,
+            "fiyat_tl": 4100.00,
+            "gram_tl": 82.0,
+            "durum": "OK",
+            "not_msg": "Gel-Al",
+        },
+    ]
+
+    site_dir = tmp_path / "site"
+    payload = build_pages.build_site(
+        output_dir=site_dir,
+        skip_fetch=True,
+        initial_records=seeded,
+    )
+    assert payload["record_count"] == 3
+    assert (site_dir / ".nojekyll").exists()
+    assert (site_dir / "index.html").exists()
+    assert (site_dir / "data" / "kayitlar.json").exists()
+    assert (site_dir / "data" / "export.csv").exists()
+
+    saved_json = json.loads((site_dir / "data" / "kayitlar.json").read_text(encoding="utf-8"))
+    assert saved_json["record_count"] == 3
+    assert len(saved_json["kayitlar"]) == 3
+
+    csv_text = (site_dir / "data" / "export.csv").read_text(encoding="utf-8-sig")
+    assert "kaynak_id" in csv_text
+    assert "nadirgold_50g" in csv_text
+
+    html = (site_dir / "index.html").read_text(encoding="utf-8")
+    for opt in ('value="tumu"', 'value="50"', 'value="100"', 'value="250"', 'value="500"'):
+        assert opt in html
+    assert 'value="ozet" selected' in html
+    assert 'value="en_dusuk" selected' in html
+    assert "innerHTML" not in html
+
+    m = re.search(r"<script>(.*)</script>", html, re.S)
+    assert m, "Static script block not found"
+    js_code = m.group(1)
+
+    node_test = r"""
+const fs = require('fs');
+const vm = require('vm');
+const scriptCode = fs.readFileSync(0, 'utf8');
+const payloadData = JSON.parse(process.env.TEST_PAYLOAD);
+
+function makeEl(tag) {
+  return {
+    tagName: tag.toUpperCase(),
+    textContent: '',
+    title: '',
+    value: '',
+    className: '',
+    colSpan: 1,
+    style: {},
+    children: [],
+    listeners: {},
+    set innerHTML(_) { throw new Error('innerHTML must never be used!'); },
+    appendChild(child) { this.children.push(child); return child; },
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = [...items]; },
+    addEventListener(ev, fn) { this.listeners[ev] = fn; },
+    click() { if (this.listeners.click) this.listeners.click(); },
+    textTree() {
+      if (this.nodeType === 3 || this.children.length === 0) return this.textContent;
+      return this.children.map(c => c.textTree ? c.textTree() : String(c)).join('');
+    }
+  };
+}
+
+const elements = {
+  gramFiltre: Object.assign(makeEl('select'), { value: 'tumu' }),
+  refSecici: Object.assign(makeEl('select'), { value: 'en_dusuk' }),
+  gorunumModu: Object.assign(makeEl('select'), { value: 'ozet' }),
+  guncellemeBilgi: makeEl('p'),
+  durum: makeEl('p'),
+  detayKutu: makeEl('div'),
+  govde: makeEl('tbody'),
+  btnYenile: makeEl('button'),
+};
+
+const ctx = {
+  document: {
+    getElementById: (id) => elements[id],
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt), textTree() { return this.textContent; } }),
+  },
+  fetch: async () => ({ ok: true, status: 200, json: async () => payloadData }),
+  Date, Intl, Map, Array, Object, Number, String, JSON, Infinity,
+};
+vm.createContext(ctx);
+vm.runInContext(scriptCode, ctx);
+
+(async () => {
+  await ctx.yukleVeri();
+  const trs = elements.govde.children;
+  if (trs.length !== 1) throw new Error('Expected 1 summary row for 50g, got ' + trs.length);
+  const tr = trs[0];
+  if (tr.children[1].textContent !== '<img src=x onerror=alert(1)> NadirGold 50g') {
+    throw new Error('Expected NadirGold (Rima Gel-Al excluded), got: ' + tr.children[1].textContent);
+  }
+  if (!tr.title.includes('Harem Altın: 6706.71 TL (+1585.21 TL)')) {
+    throw new Error('Hover title missing Harem price/diff: ' + tr.title);
+  }
+  if (!tr.title.includes('Rima Gold: HARİÇ')) {
+    throw new Error('Hover title missing Rima HARİÇ: ' + tr.title);
+  }
+  tr.click();
+  const detailText = elements.detayKutu.textTree();
+  if (elements.detayKutu.style.display !== 'block') throw new Error('detayKutu did not open');
+  if (!detailText.includes('<img src=x onerror=alert(1)> NadirGold 50g')) {
+    throw new Error('detail missing literal ad');
+  }
+  if (!detailText.includes('Harem Altın') || !detailText.includes('+1585.21 TL')) {
+    throw new Error('detail missing Harem diff: ' + detailText);
+  }
+  if (!detailText.includes('HARİÇ')) {
+    throw new Error('detail missing HARİÇ status: ' + detailText);
+  }
+  console.log('STATIC_NODE_DOM_TEST_OK');
+})();
+"""
+    env = {**os.environ, "TEST_PAYLOAD": json.dumps(saved_json, ensure_ascii=False)}
+    res = subprocess.run(
+        ["node", "-e", node_test],
+        input=js_code,
+        text=True,
+        capture_output=True,
+        check=True,
+        env=env,
+    )
+    assert "STATIC_NODE_DOM_TEST_OK" in res.stdout
+
+
+def test_pages_workflow_yaml_structure():
+    wf_path = Path(__file__).parent / ".github" / "workflows" / "pages.yml"
+    assert wf_path.exists()
+    content = wf_path.read_text(encoding="utf-8")
+
+    try:
+        import yaml  # type: ignore
+
+        data = yaml.safe_load(content)
+        assert isinstance(data, dict)
+        triggers = data.get("on") or data.get(True)
+        assert "push" in triggers
+        assert "workflow_dispatch" in triggers
+        assert "schedule" in triggers
+        assert data["permissions"]["pages"] == "write"
+        assert data["permissions"]["id-token"] == "write"
+        assert "build" in data["jobs"]
+        assert "deploy" in data["jobs"]
+    except ImportError:
+        for snippet in (
+            "workflow_dispatch:",
+            "schedule:",
+            'cron: "0 */2 * * *"',
+            "pages: write",
+            "id-token: write",
+            "python build_pages.py --output site",
+            "actions/upload-pages-artifact@v3",
+            "actions/deploy-pages@v4",
+        ):
+            assert snippet in content, f"Missing expected workflow snippet: {snippet}"
+
