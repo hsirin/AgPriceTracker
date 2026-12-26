@@ -207,6 +207,42 @@ def render_static_html(
       border-color: var(--accent);
     }
     .btn-primary:hover { background: #0759b8; }
+    button:disabled, .btn-primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      background: #6e7781;
+      border-color: #6e7781;
+      color: #fff;
+    }
+    #tokenAyarlar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.55rem 0.9rem;
+      margin-bottom: 0.85rem;
+      font-size: 0.88rem;
+    }
+    #tokenAyarlar summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .token-row {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 0.6rem;
+    }
+    .token-row input[type="password"] {
+      font: inherit;
+      font-size: 0.88rem;
+      padding: 0.35rem 0.55rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      min-width: 240px;
+      flex: 1 1 240px;
+    }
     #detayKutu {
       display: none;
       border: 1px solid #888;
@@ -281,6 +317,22 @@ def render_static_html(
     <a class="btn-link" href="__WORKFLOW_URL__" target="_blank" rel="noopener noreferrer">GitHub Actions ile Güncelle</a>
   </div>
 
+  <details id="tokenAyarlar">
+    <summary>Canlı Yenileme Ayarı (isteğe bağlı GitHub Token)</summary>
+    <p style="margin:0.45rem 0 0;color:var(--muted)">
+      GitHub Pages statik bir sayfa olduğu için <b>Veriyi Yenile</b> butonunun doğrudan canlı fiyat çekmesini
+      (GitHub Actions <code>workflow_dispatch</code> tetikleyerek) isterseniz, yalnızca <code>hsirin/AgPriceTracker</code>
+      deposu için <b>Actions: Read and write</b> yetkili bir fine-grained GitHub Token girin. Token sadece bu tarayıcının
+      <code>localStorage</code> alanında saklanır; hiçbir sunucuya gönderilmez.
+    </p>
+    <div class="token-row">
+      <input id="ghTokenInput" type="password" placeholder="github_pat_..." autocomplete="off">
+      <button id="btnTokenKaydet" type="button">Token Kaydet</button>
+      <button id="btnTokenSil" type="button">Token Sil</button>
+      <span id="tokenDurum" class="meta" style="margin:0"></span>
+    </div>
+  </details>
+
   <p id="durum" class="meta"></p>
   <div id="detayKutu"></div>
 
@@ -303,7 +355,7 @@ def render_static_html(
   </div>
 
   <p class="note">
-    Not: GitHub Pages statik bir yayındır; fiyatlar GitHub Actions tarafından her 2 saatte bir ve manuel tetiklendiğinde güncellenir.
+    Not: GitHub Pages statik bir yayındır; fiyatlar GitHub Actions tarafından her saat başı ve manuel tetiklendiğinde güncellenir.
     Rima Gold bulut/veri merkezi IP'lerini Cloudflare ile engelleyebilir; engelli olduğunda kayıt durumu HATA olarak raporlanır.
     Kaynak kodu: <a href="__REPO_URL__" target="_blank" rel="noopener noreferrer">hsirin/AgPriceTracker</a>.
   </p>
@@ -636,29 +688,262 @@ def render_static_html(
       tb.replaceChildren(...trList);
     }
 
-    async function yukleVeri() {
+    const REFRESH_COOLDOWN_MS = 60000;
+    const COOLDOWN_KEY = 'ag_refresh_until';
+    const TOKEN_KEY = 'ag_gh_pat';
+    const REPO_API_BASE = 'https://api.github.com/repos/hsirin/AgPriceTracker';
+    const WORKFLOW_FILE = 'pages.yml';
+    const POLL_INTERVAL_MS = 15000;
+    const MAX_POLL_ATTEMPTS = 16;
+
+    let SON_GUNCELLEME = '';
+    let kilitTimer = null;
+    let pollTimer = null;
+
+    function storageGet(key) {
+      try {
+        return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+      } catch (_err) {
+        return null;
+      }
+    }
+
+    function storageSet(key, val) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(key, val);
+      } catch (_err) {}
+    }
+
+    function storageRemove(key) {
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
+      } catch (_err) {}
+    }
+
+    function kalanKilitSn() {
+      const raw = storageGet(COOLDOWN_KEY);
+      const until = Number(raw || 0);
+      if (!Number.isFinite(until) || until <= 0) return 0;
+      return Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    }
+
+    function guncelleKilitButonu() {
+      const btn = document.getElementById('btnYenile');
+      if (!btn) return;
+      const kalan = kalanKilitSn();
+      if (kalan > 0) {
+        btn.disabled = true;
+        btn.textContent = `Veriyi Yenile (${kalan} sn)`;
+        if (kilitTimer === null) {
+          kilitTimer = setInterval(() => {
+            if (kalanKilitSn() <= 0) {
+              if (kilitTimer !== null) {
+                clearInterval(kilitTimer);
+                kilitTimer = null;
+              }
+              btn.disabled = false;
+              btn.textContent = 'Veriyi Yenile';
+            } else {
+              btn.disabled = true;
+              btn.textContent = `Veriyi Yenile (${kalanKilitSn()} sn)`;
+            }
+          }, 1000);
+        }
+      } else {
+        if (kilitTimer !== null) {
+          clearInterval(kilitTimer);
+          kilitTimer = null;
+        }
+        btn.disabled = false;
+        btn.textContent = 'Veriyi Yenile';
+      }
+    }
+
+    function baslatKilit() {
+      storageSet(COOLDOWN_KEY, String(Date.now() + REFRESH_COOLDOWN_MS));
+      guncelleKilitButonu();
+    }
+
+    function guncelleTokenDurum() {
+      const el = document.getElementById('tokenDurum');
+      const input = document.getElementById('ghTokenInput');
+      const token = (storageGet(TOKEN_KEY) || '').trim();
+      if (el) {
+        el.textContent = token
+          ? 'Token kayıtlı (canlı GitHub Actions yenileme aktif).'
+          : 'Token kayıtlı değil (yalnızca mevcut anlık veri yeniden okunur).';
+      }
+      if (input && !token) {
+        input.value = '';
+      }
+    }
+
+    function durdurPoll() {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function izleWorkflowSonucu(token, triggerMs, attempt) {
+      durdurPoll();
+      if (attempt > MAX_POLL_ATTEMPTS) {
+        const durumEl = document.getElementById('durum');
+        if (durumEl) {
+          durumEl.textContent = 'GitHub Actions hâlâ çalışıyor olabilir. Biraz sonra tekrar kontrol edin.';
+        }
+        return;
+      }
+      pollTimer = setTimeout(async () => {
+        const durumEl = document.getElementById('durum');
+        try {
+          const r = await fetch(`${REPO_API_BASE}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=1`, {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              Authorization: `Bearer ${token}`,
+              'X-GitHub-Api-Version': '2022-11-28'
+            },
+            cache: 'no-store'
+          });
+          if (!r.ok) {
+            if (durumEl) durumEl.textContent = `Çalışma durumu okunamadı (HTTP ${r.status}).`;
+            return;
+          }
+          const data = await r.json();
+          const run = Array.isArray(data.workflow_runs) ? data.workflow_runs[0] : null;
+          if (run) {
+            const createdMs = Date.parse(run.created_at || '');
+            const isNew = Number.isFinite(createdMs) && createdMs >= triggerMs - 5000;
+            if (isNew && run.status === 'completed') {
+              if (run.conclusion === 'success') {
+                await yukleVeri(false);
+                if (durumEl) {
+                  durumEl.textContent = 'Canlı GitHub Actions güncellemesi tamamlandı ve yeni veri yüklendi.';
+                }
+              } else if (durumEl) {
+                durumEl.textContent = `GitHub Actions çalışması başarısız bitti: ${run.conclusion || 'bilinmiyor'}.`;
+              }
+              return;
+            }
+            if (durumEl) {
+              durumEl.textContent = `Canlı güncelleme çalışıyor (${attempt}/${MAX_POLL_ATTEMPTS})...`;
+            }
+          }
+        } catch (_err) {
+          if (durumEl) {
+            durumEl.textContent = `Durum kontrolünde ağ hatası, yeniden deneniyor (${attempt}/${MAX_POLL_ATTEMPTS})...`;
+          }
+        }
+        izleWorkflowSonucu(token, triggerMs, attempt + 1);
+      }, POLL_INTERVAL_MS);
+    }
+
+    async function yukleVeri(manuelMi) {
       const durumEl = document.getElementById('durum');
       const bilgiEl = document.getElementById('guncellemeBilgi');
-      durumEl.textContent = 'Veri yükleniyor...';
+      const oncekiTs = SON_GUNCELLEME;
+      if (durumEl) durumEl.textContent = 'Veri yükleniyor...';
       try {
         const r = await fetch(`./data/kayitlar.json?t=${Date.now()}`, { cache: 'no-store' });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const payload = await r.json();
         TUM_KAYITLAR = Array.isArray(payload.kayitlar) ? payload.kayitlar : [];
-        bilgiEl.textContent = `Son güncelleme: ${formatIstanbulTs(payload.updated_at_utc)} • Toplam kayıt: ${TUM_KAYITLAR.length}`;
-        durumEl.textContent = 'Detay için herhangi bir satıra tıklayın veya üzerine gelin.';
+        SON_GUNCELLEME = payload.updated_at_utc || '';
+        if (bilgiEl) {
+          bilgiEl.textContent = `Son güncelleme: ${formatIstanbulTs(SON_GUNCELLEME)} • Toplam kayıt: ${TUM_KAYITLAR.length}`;
+        }
+        if (durumEl) {
+          if (manuelMi) {
+            if (oncekiTs && SON_GUNCELLEME === oncekiTs) {
+              durumEl.textContent = 'Son yayınlanan anlık veri hâlâ aynı (60 sn kilidi aktif). Tek tıkla canlı çekim için yukarıdan GitHub Token kaydedin veya "GitHub Actions ile Güncelle" bağlantısını kullanın.';
+            } else {
+              durumEl.textContent = 'Yeni yayınlanan veri yüklendi (60 sn kilidi aktif).';
+            }
+          } else {
+            durumEl.textContent = 'Detay için herhangi bir satıra tıklayın veya üzerine gelin.';
+          }
+        }
         cizTablo();
       } catch (err) {
-        durumEl.textContent = 'Veri yüklenemedi: ' + (err && err.message ? err.message : String(err));
+        if (durumEl) {
+          durumEl.textContent = 'Veri yüklenemedi: ' + (err && err.message ? err.message : String(err));
+        }
       }
+    }
+
+    async function veriyiYenile() {
+      const durumEl = document.getElementById('durum');
+      const kalan = kalanKilitSn();
+      if (kalan > 0) {
+        if (durumEl) durumEl.textContent = `Bekleme kilidi aktif: ${kalan} sn`;
+        guncelleKilitButonu();
+        return;
+      }
+
+      baslatKilit();
+      const token = (storageGet(TOKEN_KEY) || '').trim();
+      if (!token) {
+        await yukleVeri(true);
+        return;
+      }
+
+      const triggerMs = Date.now();
+      if (durumEl) durumEl.textContent = 'Canlı GitHub Actions yenilemesi tetikleniyor (60 sn kilidi aktif)...';
+      try {
+        const resp = await fetch(`${REPO_API_BASE}/actions/workflows/${WORKFLOW_FILE}/dispatches`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'X-GitHub-Api-Version': '2022-11-28'
+          },
+          body: JSON.stringify({ ref: 'main' })
+        });
+        if (resp.ok) {
+          if (durumEl) {
+            durumEl.textContent = 'GitHub Actions canlı çekimi başlatıldı (60 sn kilidi aktif). Tamamlanınca tablo otomatik güncellenecek...';
+          }
+          izleWorkflowSonucu(token, triggerMs, 1);
+          return;
+        }
+        if (durumEl) {
+          durumEl.textContent = `GitHub Actions tetiklenemedi (HTTP ${resp.status}). Token yetkisini (Actions: Read and write) kontrol edin.`;
+        }
+        await yukleVeri(false);
+      } catch (err) {
+        if (durumEl) {
+          durumEl.textContent = 'GitHub Actions isteğinde ağ hatası: ' + (err && err.message ? err.message : String(err));
+        }
+        await yukleVeri(false);
+      }
+    }
+
+    function tokenKaydet() {
+      const input = document.getElementById('ghTokenInput');
+      const val = input ? String(input.value || '').trim() : '';
+      if (!val) return;
+      storageSet(TOKEN_KEY, val);
+      input.value = '';
+      guncelleTokenDurum();
+    }
+
+    function tokenSil() {
+      storageRemove(TOKEN_KEY);
+      durdurPoll();
+      guncelleTokenDurum();
     }
 
     document.getElementById('gramFiltre').addEventListener('change', cizTablo);
     document.getElementById('refSecici').addEventListener('change', cizTablo);
     document.getElementById('gorunumModu').addEventListener('change', cizTablo);
-    document.getElementById('btnYenile').addEventListener('click', yukleVeri);
+    document.getElementById('btnYenile').addEventListener('click', veriyiYenile);
+    document.getElementById('btnTokenKaydet').addEventListener('click', tokenKaydet);
+    document.getElementById('btnTokenSil').addEventListener('click', tokenSil);
 
-    yukleVeri();
+    guncelleTokenDurum();
+    guncelleKilitButonu();
+    yukleVeri(false);
   </script>
 </body>
 </html>

@@ -832,22 +832,43 @@ const elements = {
   detayKutu: makeEl('div'),
   govde: makeEl('tbody'),
   btnYenile: makeEl('button'),
+  ghTokenInput: makeEl('input'),
+  btnTokenKaydet: makeEl('button'),
+  btnTokenSil: makeEl('button'),
+  tokenDurum: makeEl('span'),
 };
 
+const lsStore = new Map();
+const fetchCalls = [];
 const ctx = {
   document: {
     getElementById: (id) => elements[id],
     createElement: (tag) => makeEl(tag),
     createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt), textTree() { return this.textContent; } }),
   },
-  fetch: async () => ({ ok: true, status: 200, json: async () => payloadData }),
-  Date, Intl, Map, Array, Object, Number, String, JSON, Infinity,
+  localStorage: {
+    getItem: (k) => lsStore.has(k) ? lsStore.get(k) : null,
+    setItem: (k, v) => lsStore.set(k, String(v)),
+    removeItem: (k) => lsStore.delete(k),
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout: () => 1,
+  clearTimeout: () => {},
+  fetch: async (url, opts) => {
+    fetchCalls.push({ url: String(url), opts: opts || {} });
+    if (String(url).includes('/dispatches')) {
+      return { ok: true, status: 204, json: async () => ({}) };
+    }
+    return { ok: true, status: 200, json: async () => payloadData };
+  },
+  Date, Intl, Map, Array, Object, Number, String, JSON, Math, Infinity,
 };
 vm.createContext(ctx);
 vm.runInContext(scriptCode, ctx);
 
 (async () => {
-  await ctx.yukleVeri();
+  await ctx.yukleVeri(false);
   const trs = elements.govde.children;
   if (trs.length !== 1) throw new Error('Expected 1 summary row for 50g, got ' + trs.length);
   const tr = trs[0];
@@ -872,6 +893,42 @@ vm.runInContext(scriptCode, ctx);
   if (!detailText.includes('HARİÇ')) {
     throw new Error('detail missing HARİÇ status: ' + detailText);
   }
+
+  // Test 60s cooldown lock without PAT: first click fetches, immediate second click is blocked
+  const beforeNoPat = fetchCalls.length;
+  await ctx.veriyiYenile();
+  if (!elements.btnYenile.disabled) throw new Error('btnYenile must be disabled during 60s cooldown');
+  if (!elements.btnYenile.textContent.includes('sn)')) {
+    throw new Error('btnYenile missing countdown text: ' + elements.btnYenile.textContent);
+  }
+  if (fetchCalls.length !== beforeNoPat + 1) {
+    throw new Error('Expected 1 fetch on first click without PAT, got ' + (fetchCalls.length - beforeNoPat));
+  }
+  await ctx.veriyiYenile();
+  if (fetchCalls.length !== beforeNoPat + 1) {
+    throw new Error('Second click within 60s cooldown must be blocked');
+  }
+
+  // Clear cooldown, save PAT, click Veriyi Yenile -> POST workflow_dispatch
+  lsStore.delete('ag_refresh_until');
+  elements.ghTokenInput.value = 'test-token';
+  ctx.tokenKaydet();
+  if (lsStore.get('ag_gh_pat') !== 'test-token') throw new Error('PAT was not saved');
+  if (elements.ghTokenInput.value !== '') throw new Error('PAT input was not cleared after save');
+  const beforePat = fetchCalls.length;
+  await ctx.veriyiYenile();
+  if (!elements.btnYenile.disabled) throw new Error('btnYenile must be disabled after PAT dispatch');
+  if (fetchCalls.length !== beforePat + 1) throw new Error('Expected 1 dispatch fetch call');
+  const call = fetchCalls[fetchCalls.length - 1];
+  if (call.url !== 'https://api.github.com/repos/hsirin/AgPriceTracker/actions/workflows/pages.yml/dispatches') {
+    throw new Error('Unexpected dispatch URL: ' + call.url);
+  }
+  if (call.opts.method !== 'POST') throw new Error('Dispatch must be POST');
+  if (call.opts.headers.Authorization !== 'Bearer test-token') {
+    throw new Error('Missing Bearer token header');
+  }
+  if (call.opts.body !== '{"ref":"main"}') throw new Error('Unexpected dispatch body: ' + call.opts.body);
+
   console.log('STATIC_NODE_DOM_TEST_OK');
 })();
 """
@@ -909,7 +966,7 @@ def test_pages_workflow_yaml_structure():
         for snippet in (
             "workflow_dispatch:",
             "schedule:",
-            'cron: "0 */2 * * *"',
+            'cron: "0 * * * *"',
             "pages: write",
             "id-token: write",
             "python build_pages.py --output site",
@@ -917,6 +974,15 @@ def test_pages_workflow_yaml_structure():
             "actions/deploy-pages@v5",
         ):
             assert snippet in content, f"Missing expected workflow snippet: {snippet}"
+
+
+def test_rima_sources_use_playwright_in_kaynaklar_json():
+    cfg_path = Path(__file__).parent / "kaynaklar.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    rima_sources = [k for k in cfg["kaynaklar"] if "rima" in k["id"].lower()]
+    assert len(rima_sources) == 4
+    for k in rima_sources:
+        assert k["cekme_yontemi"] == "playwright", f"{k['id']} should use playwright"
 
 
 def test_extract_price_rima_track_add_to_cart_fallback_and_precedence():
