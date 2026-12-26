@@ -247,6 +247,82 @@
       "ek_maliyet_tl": 0,
       "aktif": true,
       "not": "500g sigortalı kargo + k.kartı; gel-al hariç"
+    },
+    {
+      "id": "ahlatci_10g",
+      "ad": "Ahlatcı 10g Gümüş Külçe",
+      "marka": "Ahlatcı",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 10,
+      "url": "https://www.ahlatcistore.com.tr/urun/ahlatci-10-gram-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "10g Ahlatcı tek çekim fiyatı"
+    },
+    {
+      "id": "ahlatci_20g",
+      "ad": "Ahlatcı 20g Gümüş Külçe",
+      "marka": "Ahlatcı",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 20,
+      "url": "https://www.ahlatcistore.com.tr/urun/ahlatci-20-gram-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "20g Ahlatcı tek çekim fiyatı"
+    },
+    {
+      "id": "ahlatci_50g",
+      "ad": "Ahlatcı 50g Gümüş Külçe",
+      "marka": "Ahlatcı",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 50,
+      "url": "https://www.ahlatcistore.com.tr/urun/ahlatci-50-gram-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "50g Ahlatcı tek çekim fiyatı"
+    },
+    {
+      "id": "ahlatci_100g",
+      "ad": "Ahlatcı 100g Gümüş Külçe",
+      "marka": "Ahlatcı",
+      "metal": "gumus",
+      "form": "kulce",
+      "gram": 100,
+      "url": "https://www.ahlatcistore.com.tr/urun/ahlatci-100-gram-gumus-kulce",
+      "cekme_yontemi": "auto",
+      "odeme_secenegi": "kredi_karti_tek_cekim",
+      "teslimat_secenegi": "sigortali_kargo",
+      "haric_tut": [
+        "havale",
+        "eft"
+      ],
+      "ek_maliyet_tl": 0,
+      "aktif": true,
+      "not": "100g Ahlatcı tek çekim fiyatı"
     }
   ]
 }

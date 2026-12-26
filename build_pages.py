@@ -48,6 +48,7 @@ def collect_live_records(cfg: dict, start_id: int = 1) -> list[dict]:
                 continue
             kid = str(k.get("id", ""))
             ad = str(k.get("ad", kid))
+            marka = panel._infer_marka(kid, ad, k.get("marka", ""))
             gram = float(k.get("gram") or 0)
             try:
                 price, reason = panel.check_source(k, browser_provider=pw_pool)
@@ -61,6 +62,7 @@ def collect_live_records(cfg: dict, start_id: int = 1) -> list[dict]:
                         "ts": ts,
                         "kaynak_id": kid,
                         "ad": ad,
+                        "marka": marka,
                         "gram": gram,
                         "fiyat_tl": None,
                         "gram_tl": None,
@@ -78,6 +80,7 @@ def collect_live_records(cfg: dict, start_id: int = 1) -> list[dict]:
                         "ts": ts,
                         "kaynak_id": kid,
                         "ad": ad,
+                        "marka": marka,
                         "gram": gram,
                         "fiyat_tl": fiyat_tl,
                         "gram_tl": gram_tl,
@@ -121,6 +124,7 @@ def write_csv(records: list[dict], csv_path: Path) -> None:
         "ts",
         "kaynak_id",
         "ad",
+        "marka",
         "gram",
         "fiyat_tl",
         "gram_tl",
@@ -131,7 +135,13 @@ def write_csv(records: list[dict], csv_path: Path) -> None:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
         for row in records:
-            writer.writerow({k: row.get(k, "") for k in fieldnames})
+            out_row = {k: row.get(k, "") for k in fieldnames}
+            out_row["marka"] = panel._infer_marka(
+                str(row.get("kaynak_id") or ""),
+                str(row.get("ad") or ""),
+                str(row.get("marka") or ""),
+            )
+            writer.writerow(out_row)
 
 
 def render_static_html(
@@ -143,7 +153,7 @@ def render_static_html(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Nadir Metal Gümüş Fiyat Paneli</title>
+  <title>Gümüş Fiyat Paneli</title>
   <style>
     :root {
       color-scheme: light;
@@ -285,7 +295,7 @@ def render_static_html(
   </style>
 </head>
 <body>
-  <h2>Nadir Metal Gümüş Fiyat Paneli</h2>
+  <h2>Gümüş Fiyat Paneli</h2>
   <p id="guncellemeBilgi" class="meta">Yükleniyor...</p>
 
   <div class="toolbar">
@@ -293,6 +303,8 @@ def render_static_html(
     <label>Gramaj:
       <select id="gramFiltre">
         <option value="tumu">Tümü</option>
+        <option value="10">10g</option>
+        <option value="20">20g</option>
         <option value="50">50g</option>
         <option value="100">100g</option>
         <option value="250">250g</option>
@@ -305,6 +317,7 @@ def render_static_html(
         <option value="nadirgold">NadirGold</option>
         <option value="harem">Harem Altın</option>
         <option value="rima">Rima Gold</option>
+        <option value="ahlatci">Ahlatcı Store</option>
       </select>
     </label>
     <label>Görünüm:
@@ -342,6 +355,7 @@ def render_static_html(
         <tr>
           <th>Gram</th>
           <th>En Düşük Kaynak</th>
+          <th>Marka</th>
           <th>Fiyat (TL)</th>
           <th>Gram TL</th>
           <th>Diğer Siteler (Özet)</th>
@@ -421,7 +435,15 @@ def render_static_html(
       if (low.includes('nadirgold')) return 'NadirGold';
       if (low.includes('harem')) return 'Harem Altın';
       if (low.includes('rima')) return 'Rima Gold';
+      if (low.includes('ahlatci')) return 'Ahlatcı Store';
       return String(kid);
+    }
+
+    function markaEtiket(row) {
+      if (row && row.marka) return String(row.marka);
+      const low = String((row && row.kaynak_id) || '').toLowerCase();
+      if (low.includes('ahlatci')) return 'Ahlatcı';
+      return 'Nadir Metal Rafineri';
     }
 
     function formatFiyat(val) {
@@ -509,7 +531,7 @@ def render_static_html(
         if (gecerli.length > 0) {
           const enDusuk = gecerli.reduce((min, cur) => Number(cur.fiyat_tl) < Number(min.fiyat_tl) ? cur : min);
           let secili = enDusuk;
-          if (refId === 'nadirgold' || refId === 'harem' || refId === 'rima') {
+          if (refId === 'nadirgold' || refId === 'harem' || refId === 'rima' || refId === 'ahlatci') {
             const match = gecerli.find(v => _normTr(v.kaynak_id || '').includes(refId));
             if (match) secili = match;
           }
@@ -529,6 +551,7 @@ def render_static_html(
                 return {
                   kaynak_id: v.kaynak_id,
                   ad: v.ad,
+                  marka: markaEtiket(v),
                   fiyat_tl: null,
                   durum: 'HARIC',
                   not_msg: v.not_msg,
@@ -539,6 +562,7 @@ def render_static_html(
               return {
                 kaynak_id: v.kaynak_id,
                 ad: v.ad,
+                marka: markaEtiket(v),
                 fiyat_tl: valid ? Number(v.fiyat_tl) : null,
                 durum: v.durum,
                 not_msg: v.not_msg,
@@ -550,18 +574,19 @@ def render_static_html(
             ? 'En düşük'
             : `+${(Number(secili.fiyat_tl) - Number(enDusuk.fiyat_tl)).toFixed(2)} TL`;
 
-          ozetRows.push(Object.assign({}, secili, { digerleri, ref_fark: refFark }));
+          ozetRows.push(Object.assign({}, secili, { marka: markaEtiket(secili), digerleri, ref_fark: refFark }));
         } else if (grup.length > 0) {
           const first = grup[0];
           const digerleri = grup.slice(1).map(v => ({
             kaynak_id: v.kaynak_id,
             ad: v.ad,
+            marka: markaEtiket(v),
             fiyat_tl: null,
             durum: isExcludedRecord(v) ? 'HARIC' : v.durum,
             not_msg: v.not_msg,
             fark_tl: null
           }));
-          ozetRows.push(Object.assign({}, first, { digerleri, ref_fark: '-' }));
+          ozetRows.push(Object.assign({}, first, { marka: markaEtiket(first), digerleri, ref_fark: '-' }));
         }
       });
 
@@ -589,7 +614,7 @@ def render_static_html(
       const seciliFiyat = (item.fiyat_tl !== null && item.fiyat_tl !== undefined)
         ? formatFiyat(item.fiyat_tl)
         : '-';
-      nodes.push(document.createTextNode(` — ${seciliFiyat})`));
+      nodes.push(document.createTextNode(` [${markaEtiket(item)}] — ${seciliFiyat})`));
 
       const ul = document.createElement('ul');
       ul.style.margin = '8px 0 0 18px';
@@ -600,9 +625,10 @@ def render_static_html(
         li.appendChild(siteB);
 
         const adTxt = d.ad ? ` (${d.ad})` : '';
+        const markaTxt = ` [${markaEtiket(d)}]`;
         const farkTxt = formatFark(d.fark_tl);
         const fiyatTxt = d.durum === 'HARIC' ? 'HARİÇ' : formatFiyat(d.fiyat_tl);
-        li.appendChild(document.createTextNode(`${adTxt}: ${fiyatTxt}${farkTxt ? ' ' + farkTxt : ''} — `));
+        li.appendChild(document.createTextNode(`${adTxt}${markaTxt}: ${fiyatTxt}${farkTxt ? ' ' + farkTxt : ''} — `));
 
         const notEl = document.createElement('i');
         notEl.textContent = d.not_msg || '';
@@ -629,7 +655,7 @@ def render_static_html(
       if (SON_VERI.length === 0) {
         const tr = document.createElement('tr');
         const td = document.createElement('td');
-        td.colSpan = 8;
+        td.colSpan = 9;
         td.textContent = 'Kayıt bulunamadı.';
         tr.appendChild(td);
         tb.replaceChildren(tr);
@@ -654,6 +680,9 @@ def render_static_html(
 
         const tdKaynak = document.createElement('td');
         tdKaynak.textContent = kaynakAd;
+
+        const tdMarka = document.createElement('td');
+        tdMarka.textContent = markaEtiket(x);
 
         const tdFiyat = document.createElement('td');
         const bFiyat = document.createElement('b');
@@ -682,7 +711,7 @@ def render_static_html(
         else if (x.durum === 'HARIC') tdDurum.className = 'st-haric';
         else tdDurum.className = 'st-err';
 
-        tr.append(tdGram, tdKaynak, tdFiyat, tdGramTl, tdDiger, tdRef, tdTs, tdDurum);
+        tr.append(tdGram, tdKaynak, tdMarka, tdFiyat, tdGramTl, tdDiger, tdRef, tdTs, tdDurum);
         return tr;
       });
       tb.replaceChildren(...trList);

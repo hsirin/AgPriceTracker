@@ -783,8 +783,10 @@ def test_build_pages_outputs_and_static_frontend_xss_safe(tmp_path):
     assert "nadirgold_50g" in csv_text
 
     html = (site_dir / "index.html").read_text(encoding="utf-8")
-    for opt in ('value="tumu"', 'value="50"', 'value="100"', 'value="250"', 'value="500"'):
+    for opt in ('value="tumu"', 'value="10"', 'value="20"', 'value="50"', 'value="100"', 'value="250"', 'value="500"'):
         assert opt in html
+    assert 'value="ahlatci"' in html
+    assert "<th>Marka</th>" in html
     assert 'value="ozet" selected' in html
     assert 'value="en_dusuk" selected' in html
     assert "innerHTML" not in html
@@ -1120,5 +1122,133 @@ def test_fetch_html_playwright_reuses_shared_browser_without_closing_it():
     assert ("browser.close",) not in events, "Shared browser must not be closed by fetch_html_playwright"
     wait_calls = [e[1] for e in events if e[0] == "wait_for_function"]
     assert wait_calls and "trackAddToCart" in wait_calls[0]
+
+
+def test_ahlatci_sources_in_kaynaklar_json_have_marka_ahlatci():
+    cfg_path = Path(__file__).parent / "kaynaklar.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    by_id = {k["id"]: k for k in cfg["kaynaklar"]}
+
+    expected = {
+        "ahlatci_10g": (10, "https://www.ahlatcistore.com.tr/urun/ahlatci-10-gram-gumus-kulce"),
+        "ahlatci_20g": (20, "https://www.ahlatcistore.com.tr/urun/ahlatci-20-gram-gumus-kulce"),
+        "ahlatci_50g": (50, "https://www.ahlatcistore.com.tr/urun/ahlatci-50-gram-gumus-kulce"),
+        "ahlatci_100g": (100, "https://www.ahlatcistore.com.tr/urun/ahlatci-100-gram-gumus-kulce"),
+    }
+    for kid, (gram, url) in expected.items():
+        assert kid in by_id, f"Missing {kid}"
+        k = by_id[kid]
+        assert k["gram"] == gram
+        assert k["url"] == url
+        assert k["marka"] == "Ahlatcı"
+        assert "nadir" not in k["marka"].lower()
+        assert k["aktif"] is True
+
+
+def test_extract_price_ahlatci_grid_and_json_ld_fallback():
+    grid_html = """
+    <html><body>
+      <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+        <div><p>Tek çekim fiyatı</p></div>
+        <div role="separator"><div></div></div>
+        <div><p>Havale fiyatı</p><p>(% 3 indirim)</p></div>
+        <div><p>1.040,48<!-- --> TL</p></div>
+        <div><p>1.009,26<!-- --> TL</p></div>
+        <div></div>
+        <div><p>Havale indirimi: 31,22 TL</p></div>
+      </div>
+    </body></html>
+    """
+    ld_html = """
+    <html><head>
+      <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"Product","name":"Ahlatcı 20 Gram Gümüş Külçe",
+       "brand":{"@type":"Brand","name":"Ahlatcı"},
+       "offers":{"@type":"Offer","price":"1881.07","priceCurrency":"TRY"}}
+      </script>
+    </head><body><div>Ahlatcı 20 Gram Gümüş Külçe</div></body></html>
+    """
+    kaynak = {
+        "id": "ahlatci_10g",
+        "ad": "Ahlatcı 10g Gümüş Külçe",
+        "marka": "Ahlatcı",
+        "url": "https://www.ahlatcistore.com.tr/urun/ahlatci-10-gram-gumus-kulce",
+        "haric_tut": ["havale", "eft"],
+    }
+    p_grid, r_grid = panel.extract_price_from_html(grid_html, kaynak)
+    assert p_grid == 1040.48
+    assert r_grid == "OK (Ahlatcı Tek çekim fiyatı)"
+
+    p_ld, r_ld = panel.extract_price_from_html(ld_html, kaynak)
+    assert p_ld == 1881.07
+    assert r_ld == "OK (Ahlatcı JSON-LD)"
+
+
+def test_check_source_returns_http_404_without_playwright():
+    kaynak = {
+        "id": "ahlatci_50g",
+        "ad": "Ahlatcı 50g Gümüş Külçe",
+        "marka": "Ahlatcı",
+        "url": "https://www.ahlatcistore.com.tr/urun/ahlatci-50-gram-gumus-kulce",
+        "cekme_yontemi": "auto",
+        "haric_tut": ["havale", "eft"],
+    }
+    fake_404 = SimpleNamespace(status_code=404, text="<html><title>404 Not Found</title></html>")
+    with patch.object(panel.requests, "get", return_value=fake_404), patch.object(
+        panel, "fetch_html_playwright"
+    ) as mock_pw:
+        price, reason = panel.check_source(kaynak)
+    assert price is None
+    assert reason == "HTTP 404"
+    mock_pw.assert_not_called()
+
+
+def test_init_db_migrates_legacy_table_and_exports_marka(tmp_path, monkeypatch):
+    db_path = tmp_path / "legacy.db"
+    monkeypatch.setattr(panel, "DB_PATH", db_path)
+    monkeypatch.setattr(panel, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(panel, "SON_KONTROL", 0.0)
+
+    # Create legacy table without marka column
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("""
+            CREATE TABLE kayitlar (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT, kaynak_id TEXT, ad TEXT, gram REAL,
+                fiyat_tl REAL, gram_tl REAL, durum TEXT, not_msg TEXT
+            )
+        """)
+        conn.executemany(
+            "INSERT INTO kayitlar (ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            [
+                ("2026-12-26 10:00:00", "nadirgold_50g", "NadirGold 50g", 50.0, 5121.5, 102.43, "OK", "OK"),
+                ("2026-12-26 10:00:00", "ahlatci_10g", "Ahlatcı 10g", 10.0, 1040.48, 104.048, "OK", "OK (Ahlatcı Tek çekim fiyatı)"),
+            ],
+        )
+
+    with TestClient(panel.app) as client:
+        rows = client.get("/kayitlar?mod=ozet").json()
+        by_id = {r["kaynak_id"]: r for r in rows}
+        assert by_id["ahlatci_10g"]["marka"] == "Ahlatcı"
+        assert by_id["nadirgold_50g"]["marka"] == "Nadir Metal Rafineri"
+
+        # Verify ref_id=ahlatci works
+        ahl = client.get("/kayitlar?mod=ozet&gram=10&ref_id=ahlatci").json()
+        assert len(ahl) == 1 and ahl[0]["marka"] == "Ahlatcı"
+
+        # Verify XLSX export includes marka column
+        exp = client.get("/export.xlsx")
+        assert exp.status_code == 200
+        wb = openpyxl.load_workbook(io.BytesIO(exp.content))
+        ws = wb.active
+        headers = [c.value for c in ws[1]]
+        assert "marka" in headers
+        marka_idx = headers.index("marka")
+        kid_idx = headers.index("kaynak_id")
+        row_map = {ws.cell(r, kid_idx + 1).value: ws.cell(r, marka_idx + 1).value for r in range(2, ws.max_row + 1)}
+        assert row_map["ahlatci_10g"] == "Ahlatcı"
+        assert row_map["nadirgold_50g"] == "Nadir Metal Rafineri"
+
 
 

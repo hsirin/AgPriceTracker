@@ -64,6 +64,23 @@ def _is_nadir_source(kaynak_id: str = "", url: str = "", ad: str = "") -> bool:
     )
 
 
+def _is_ahlatci_source(kaynak_id: str = "", url: str = "", ad: str = "") -> bool:
+    return (
+        "ahlatci" in _norm_tr(kaynak_id)
+        or "ahlatci" in _norm_tr(url)
+        or "ahlatci" in _norm_tr(ad)
+    )
+
+
+def _infer_marka(kaynak_id: str = "", ad: str = "", marka: str = "") -> str:
+    clean = str(marka or "").strip()
+    if clean:
+        return clean
+    if _is_ahlatci_source(kaynak_id, "", ad):
+        return "Ahlatcı"
+    return "Nadir Metal Rafineri"
+
+
 def _is_cloudflare_block(html: str) -> bool:
     if not html:
         return False
@@ -97,10 +114,13 @@ def init_db():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS kayitlar (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts TEXT, kaynak_id TEXT, ad TEXT, gram REAL,
+                ts TEXT, kaynak_id TEXT, ad TEXT, marka TEXT, gram REAL,
                 fiyat_tl REAL, gram_tl REAL, durum TEXT, not_msg TEXT
             )
         """)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(kayitlar)").fetchall()}
+        if "marka" not in cols:
+            conn.execute("ALTER TABLE kayitlar ADD COLUMN marka TEXT")
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_kayitlar_gram_kaynak_id
             ON kayitlar (gram, kaynak_id, id DESC)
@@ -165,6 +185,11 @@ def extract_price_from_html(html: str, kaynak: dict):
         kaynak.get("url", ""),
         kaynak.get("ad", ""),
     )
+    is_ahlatci = _is_ahlatci_source(
+        kaynak.get("id", ""),
+        kaynak.get("url", ""),
+        kaynak.get("ad", ""),
+    )
     if is_rima:
         for raw_term in RIMA_EXCLUDE_TERMS:
             norm_term = _norm_tr(raw_term)
@@ -184,6 +209,42 @@ def extract_price_from_html(html: str, kaynak: dict):
                 return val, "OK (#credit-card-price)"
 
     soup = BeautifulSoup(html, "html.parser")
+    ahlatci_ld_price = None
+    if is_ahlatci:
+        for sc in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
+            raw_ld = (sc.string or sc.get_text() or "").strip()
+            if not raw_ld:
+                continue
+            try:
+                ld_data = json.loads(raw_ld)
+            except Exception:
+                continue
+            items = ld_data if isinstance(ld_data, list) else [ld_data]
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("@type") != "Product":
+                    continue
+                offers = item.get("offers")
+                offer_list = offers if isinstance(offers, list) else [offers]
+                for offer in offer_list:
+                    if not isinstance(offer, dict):
+                        continue
+                    curr = str(offer.get("priceCurrency") or "").upper()
+                    if curr and curr != "TRY":
+                        continue
+                    try:
+                        cand_val = float(str(offer.get("price")).replace(",", "."))
+                        if cand_val > 0:
+                            ahlatci_ld_price = cand_val
+                            break
+                    except (TypeError, ValueError):
+                        pass
+                if ahlatci_ld_price is not None:
+                    break
+            if ahlatci_ld_price is not None:
+                break
+
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
 
@@ -194,6 +255,40 @@ def extract_price_from_html(html: str, kaynak: dict):
             val = parse_price_tl(txt)
             if val:
                 return val, "OK (css selector)"
+
+    if is_ahlatci:
+        grid_candidates = []
+        for div in soup.find_all("div"):
+            div_txt = " ".join(div.get_text(" ", strip=True).split())
+            if not div_txt or len(div_txt) > 500:
+                continue
+            if "tek cekim fiyati" in _norm_tr(div_txt):
+                direct_children = [c for c in div.find_all("div", recursive=False)]
+                if len(direct_children) >= 3:
+                    grid_candidates.append((len(div_txt), direct_children))
+        grid_candidates.sort(key=lambda x: x[0])
+
+        for _, children in grid_candidates:
+            saw_label = False
+            for ch in children:
+                if str(ch.get("role") or "").lower() == "separator":
+                    continue
+                ch_txt = " ".join(ch.get_text(" ", strip=True).split())
+                ch_norm = _norm_tr(ch_txt)
+                if not saw_label:
+                    if "tek cekim fiyati" in ch_norm and not _blocked(ch_txt):
+                        saw_label = True
+                    continue
+                if not ch_txt:
+                    continue
+                if "indirim" in ch_norm or _blocked(ch_txt):
+                    continue
+                val = parse_price_tl(ch_txt)
+                if val:
+                    return val, "OK (Ahlatcı Tek çekim fiyatı)"
+
+        if ahlatci_ld_price is not None:
+            return ahlatci_ld_price, "OK (Ahlatcı JSON-LD)"
 
     if is_nadir:
         for box in soup.select(".product-price-box"):
@@ -601,6 +696,8 @@ def check_source(kaynak: dict, browser=None, browser_provider=None):
                 err_reason = reason
                 if method == "requests":
                     return None, reason
+            elif r.status_code == 404 and not _is_cloudflare_block(r.text):
+                return None, "HTTP 404"
             elif _is_cloudflare_block(r.text):
                 err_reason = "Cloudflare engeli (HTTP)"
             else:
@@ -630,12 +727,14 @@ def check_source(kaynak: dict, browser=None, browser_provider=None):
 def index():
     return """
     <html><body style="font-family:sans-serif;max-width:1180px;margin:2rem auto">
-    <h2>Nadir Metal Gümüş Fiyat Paneli</h2>
+    <h2>Gümüş Fiyat Paneli</h2>
     <div style="display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-bottom:1rem">
       <button id="btnKontrol" onclick="kontrolEt()">Şimdi Kontrol Et</button>
       <label>Gramaj:
         <select id="gramFiltre" onchange="yukleGecmis()">
           <option value="tumu">Tümü</option>
+          <option value="10">10g</option>
+          <option value="20">20g</option>
           <option value="50">50g</option>
           <option value="100">100g</option>
           <option value="250">250g</option>
@@ -648,6 +747,7 @@ def index():
           <option value="nadirgold">NadirGold</option>
           <option value="harem">Harem Altın</option>
           <option value="rima">Rima Gold</option>
+          <option value="ahlatci">Ahlatcı Store</option>
         </select>
       </label>
       <label>Görünüm:
@@ -663,7 +763,7 @@ def index():
     <table border="1" cellpadding="6" cellspacing="0" style="width:100%;border-collapse:collapse">
       <thead>
         <tr>
-          <th>Gram</th><th>En Düşük Kaynak</th><th>Fiyat (TL)</th><th>Gram TL</th>
+          <th>Gram</th><th>En Düşük Kaynak</th><th>Marka</th><th>Fiyat (TL)</th><th>Gram TL</th>
           <th>Diğer Siteler (Özet)</th><th>Ref. Fark</th><th>Saat</th><th>Durum</th>
         </tr>
       </thead>
@@ -687,7 +787,15 @@ def index():
       if (low.includes('nadirgold')) return 'NadirGold';
       if (low.includes('harem')) return 'Harem Altın';
       if (low.includes('rima')) return 'Rima Gold';
+      if (low.includes('ahlatci')) return 'Ahlatcı Store';
       return String(kid);
+    }
+
+    function markaEtiket(row) {
+      if (row && row.marka) return String(row.marka);
+      const low = String((row && row.kaynak_id) || '').toLowerCase();
+      if (low.includes('ahlatci')) return 'Ahlatcı';
+      return 'Nadir Metal Rafineri';
     }
 
     function formatFiyat(val) {
@@ -731,7 +839,7 @@ def index():
       const seciliEl = document.createElement('b');
       seciliEl.textContent = item.ad || siteEtiket(item.kaynak_id);
       nodes.push(seciliEl);
-      nodes.push(document.createTextNode(` — ${item.fiyat_tl !== null && item.fiyat_tl !== undefined ? formatFiyat(item.fiyat_tl) : '-'})`));
+      nodes.push(document.createTextNode(` [${markaEtiket(item)}] — ${item.fiyat_tl !== null && item.fiyat_tl !== undefined ? formatFiyat(item.fiyat_tl) : '-'})`));
 
       const ul = document.createElement('ul');
       ul.style.margin = '6px 0 0 18px';
@@ -742,9 +850,10 @@ def index():
         li.appendChild(siteB);
 
         const adTxt = d.ad ? ` (${d.ad})` : '';
+        const markaTxt = ` [${markaEtiket(d)}]`;
         const farkTxt = formatFark(d.fark_tl);
         const fiyatTxt = d.durum === 'HARIC' ? 'HARİÇ' : formatFiyat(d.fiyat_tl);
-        li.appendChild(document.createTextNode(`${adTxt}: ${fiyatTxt}${farkTxt ? ' ' + farkTxt : ''} — `));
+        li.appendChild(document.createTextNode(`${adTxt}${markaTxt}: ${fiyatTxt}${farkTxt ? ' ' + farkTxt : ''} — `));
 
         const notEl = document.createElement('i');
         notEl.textContent = d.not_msg || '';
@@ -789,6 +898,9 @@ def index():
         const tdKaynak = document.createElement('td');
         tdKaynak.textContent = kaynakAd;
 
+        const tdMarka = document.createElement('td');
+        tdMarka.textContent = markaEtiket(x);
+
         const tdFiyat = document.createElement('td');
         const bFiyat = document.createElement('b');
         bFiyat.textContent = x.fiyat_tl !== null && x.fiyat_tl !== undefined ? Number(x.fiyat_tl).toFixed(2) : '-';
@@ -809,7 +921,7 @@ def index():
         const tdDurum = document.createElement('td');
         tdDurum.textContent = x.durum ?? '-';
 
-        tr.append(tdGram, tdKaynak, tdFiyat, tdGramTl, tdDiger, tdRef, tdTs, tdDurum);
+        tr.append(tdGram, tdKaynak, tdMarka, tdFiyat, tdGramTl, tdDiger, tdRef, tdTs, tdDurum);
         return tr;
       });
       tb.replaceChildren(...trList);
@@ -858,7 +970,7 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
                 rows = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT id, ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg "
+                        "SELECT id, ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg "
                         "FROM kayitlar WHERE gram = ? ORDER BY id DESC LIMIT 400",
                         (gval,),
                     ).fetchall()
@@ -867,11 +979,12 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
                 rows = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT id, ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg "
+                        "SELECT id, ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg "
                         "FROM kayitlar ORDER BY id DESC LIMIT 400"
                     ).fetchall()
                 ]
             for r in rows:
+                r["marka"] = _infer_marka(r.get("kaynak_id", ""), r.get("ad", ""), r.get("marka", ""))
                 r["digerleri"] = []
                 r["ref_fark"] = "-"
             return rows
@@ -881,7 +994,7 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
         sql = f"""
             WITH son_kayitlar AS (
                 SELECT
-                    id, ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg,
+                    id, ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg,
                     ROW_NUMBER() OVER (
                         PARTITION BY gram, kaynak_id
                         ORDER BY id DESC
@@ -889,12 +1002,14 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
                 FROM kayitlar
                 {where_clause}
             )
-            SELECT id, ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg
+            SELECT id, ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg
             FROM son_kayitlar
             WHERE rn = 1
             ORDER BY gram ASC, id DESC
         """
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        for r in rows:
+            r["marka"] = _infer_marka(r.get("kaynak_id", ""), r.get("ad", ""), r.get("marka", ""))
 
     gruplar = {}
     for r in rows:
@@ -913,7 +1028,7 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
         ]
         if gecerli:
             en_dusuk = min(gecerli, key=lambda x: x["fiyat_tl"])
-            if ref_id in ("nadirgold", "harem", "rima"):
+            if ref_id in ("nadirgold", "harem", "rima", "ahlatci"):
                 secili = next(
                     (v for v in gecerli if ref_id in _norm_tr(v["kaynak_id"] or "")),
                     en_dusuk,
@@ -938,6 +1053,7 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
                         {
                             "kaynak_id": v["kaynak_id"],
                             "ad": v["ad"],
+                            "marka": v["marka"],
                             "fiyat_tl": None,
                             "durum": "HARIC",
                             "not_msg": v["not_msg"],
@@ -954,6 +1070,7 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
                     {
                         "kaynak_id": v["kaynak_id"],
                         "ad": v["ad"],
+                        "marka": v["marka"],
                         "fiyat_tl": v["fiyat_tl"],
                         "durum": v["durum"],
                         "not_msg": v["not_msg"],
@@ -976,6 +1093,7 @@ def kayitlar(gram: str = "tumu", ref_id: str = "en_dusuk", mod: str = "ozet"):
                 {
                     "kaynak_id": v["kaynak_id"],
                     "ad": v["ad"],
+                    "marka": v["marka"],
                     "fiyat_tl": None,
                     "durum": "HARIC" if _is_excluded_record(v) else v["durum"],
                     "not_msg": v["not_msg"],
@@ -1005,19 +1123,20 @@ def kontrol():
                 continue
             price, reason = check_source(k, browser_provider=pw_pool)
             gram = float(k.get("gram") or 0)
+            marka = _infer_marka(k["id"], k["ad"], k.get("marka", ""))
             if price is None or gram <= 0:
                 conn.execute(
-                    "INSERT INTO kayitlar (ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg) VALUES (?,?,?,?,NULL,NULL,?,?)",
-                    (ts, k["id"], k["ad"], gram, "HATA", reason),
+                    "INSERT INTO kayitlar (ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg) VALUES (?,?,?,?,?,NULL,NULL,?,?)",
+                    (ts, k["id"], k["ad"], marka, gram, "HATA", reason),
                 )
-                sonuclar.append({"kaynak_id": k["id"], "durum": "HATA", "not_msg": reason})
+                sonuclar.append({"kaynak_id": k["id"], "marka": marka, "durum": "HATA", "not_msg": reason})
             else:
                 gram_tl = round(price / gram, 4)
                 conn.execute(
-                    "INSERT INTO kayitlar (ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg) VALUES (?,?,?,?,?,?,?,?)",
-                    (ts, k["id"], k["ad"], gram, price, gram_tl, "OK", reason),
+                    "INSERT INTO kayitlar (ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (ts, k["id"], k["ad"], marka, gram, price, gram_tl, "OK", reason),
                 )
-                sonuclar.append({"kaynak_id": k["id"], "durum": "OK", "fiyat_tl": price})
+                sonuclar.append({"kaynak_id": k["id"], "marka": marka, "durum": "OK", "fiyat_tl": price})
     return {"durum": "tamam", "kayitlar": sonuclar}
 
 
@@ -1025,12 +1144,14 @@ def kontrol():
 def export_xlsx():
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.append(["id", "ts", "kaynak_id", "ad", "gram", "fiyat_tl", "gram_tl", "durum", "not_msg"])
+    ws.append(["id", "ts", "kaynak_id", "ad", "marka", "gram", "fiyat_tl", "gram_tl", "durum", "not_msg"])
     with sqlite3.connect(DB_PATH) as conn:
         for row in conn.execute(
-            "SELECT id, ts, kaynak_id, ad, gram, fiyat_tl, gram_tl, durum, not_msg FROM kayitlar ORDER BY id DESC"
+            "SELECT id, ts, kaynak_id, ad, marka, gram, fiyat_tl, gram_tl, durum, not_msg FROM kayitlar ORDER BY id DESC"
         ):
-            ws.append(list(row))
+            r = list(row)
+            r[4] = _infer_marka(r[2] or "", r[3] or "", r[4] or "")
+            ws.append(r)
     out = BASE_DIR / "gumus_fiyatlar.xlsx"
     wb.save(out)
     return FileResponse(out, filename="gumus_fiyatlar.xlsx")
