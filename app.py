@@ -305,6 +305,27 @@ def extract_price_from_html(html: str, kaynak: dict):
                     if val:
                         return val, "OK (Rima Satış Fiyatı - .price)"
 
+        m_cart = re.search(
+            r"window\.trackAddToCart\s*\(\s*\{(?P<body>.*?)\}\s*\)",
+            html,
+            re.S | re.I,
+        )
+        if m_cart:
+            body = m_cart.group("body")
+            if not _blocked(body):
+                m_price = re.search(
+                    r"""['"]?price['"]?\s*:\s*['"]?(\d+(?:\.\d+)?)['"]?""",
+                    body,
+                    re.I,
+                )
+                if m_price:
+                    try:
+                        val = float(m_price.group(1))
+                        if val > 0:
+                            return val, "OK (Rima trackAddToCart)"
+                    except ValueError:
+                        pass
+
     cc_keywords = ("kredi karti", "tek cekim", "k.karti", "k. karti", "kartla")
     candidates = []
     for el in soup.find_all(["div", "section", "article", "tr", "li"]):
@@ -342,6 +363,112 @@ def extract_price_from_html(html: str, kaynak: dict):
     return None, "Kredi kartı/tek çekim (ve Rima için sigortalı kargo) seçeneği bulunamadı"
 
 
+def _browser_is_connected(browser) -> bool:
+    if browser is None:
+        return False
+    check = getattr(browser, "is_connected", None)
+    if callable(check):
+        try:
+            return bool(check())
+        except Exception:
+            return False
+    return True
+
+
+class _LazyPlaywrightBrowser:
+    """Lazily launches and reuses a single headless Chromium browser across a batch."""
+
+    def __init__(self):
+        self._cm = None
+        self._pw = None
+        self._browser = None
+
+    def __enter__(self):
+        return self
+
+    def get_browser(self):
+        if _browser_is_connected(self._browser):
+            return self._browser
+        self._close_browser()
+        if self._pw is None:
+            from playwright.sync_api import sync_playwright
+
+            self._cm = sync_playwright()
+            self._pw = self._cm.__enter__()
+        self._browser = self._pw.chromium.launch(headless=True)
+        return self._browser
+
+    def _close_browser(self):
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+            self._browser = None
+
+    def __exit__(self, exc_type, exc, tb):
+        self._close_browser()
+        if self._cm is not None:
+            try:
+                self._cm.__exit__(exc_type, exc, tb)
+            except Exception:
+                pass
+            self._cm = None
+            self._pw = None
+        return False
+
+
+def _run_playwright_page(
+    browser,
+    url: str,
+    wait_js: str,
+    nav_timeout_ms: int,
+    wait_timeout_ms: int,
+) -> str:
+    context = None
+    page = None
+    try:
+        context = browser.new_context(
+            user_agent=PLAYWRIGHT_USER_AGENT,
+            locale="tr-TR",
+        )
+        page = context.new_page()
+        page.set_default_timeout(wait_timeout_ms)
+        page.set_default_navigation_timeout(nav_timeout_ms)
+
+        page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+        if page.is_closed():
+            raise RuntimeError("Sayfa navigasyon sırasında kapandı")
+
+        try:
+            page.wait_for_function(wait_js, timeout=wait_timeout_ms)
+        except Exception:
+            if page.is_closed():
+                raise RuntimeError("Sayfa fiyat beklenirken kapandı")
+            try:
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            if not page.is_closed():
+                page.wait_for_timeout(1500)
+
+        if page.is_closed():
+            raise RuntimeError("Sayfa içerik alınmadan kapandı")
+        return page.content()
+    finally:
+        if page is not None:
+            try:
+                if not page.is_closed():
+                    page.close()
+            except Exception:
+                pass
+        if context is not None:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+
 def fetch_html_playwright(
     url: str,
     kaynak: dict | None = None,
@@ -349,9 +476,8 @@ def fetch_html_playwright(
     nav_timeout_ms: int = 35000,
     wait_timeout_ms: int = 15000,
     retry_delay_sec: float = 1.5,
+    browser=None,
 ) -> str:
-    from playwright.sync_api import sync_playwright
-
     k = kaynak or {}
     max_retries = max(1, int(k.get("playwright_retry", max_retries) or max_retries))
     nav_timeout_ms = int(k.get("playwright_timeout_ms", nav_timeout_ms) or nav_timeout_ms)
@@ -369,6 +495,10 @@ def fetch_html_playwright(
         }"""
     elif is_rima:
         wait_js = """() => {
+            const docHtml = document.documentElement ? document.documentElement.innerHTML : '';
+            if (/trackAddToCart\\s*\\([\\s\\S]*?price['"]?\\s*:\\s*['"]?\\d+(?:\\.\\d+)?/i.test(docHtml)) {
+                return true;
+            }
             const priceEl = document.querySelector('.price');
             const priceOk = !!(priceEl && /\\d+[.,]\\d{2}/.test(priceEl.textContent || ''));
             const raw = (document.body && document.body.innerText) ? document.body.innerText : '';
@@ -396,58 +526,36 @@ def fetch_html_playwright(
     last_html = None
 
     for attempt in range(1, max_retries + 1):
-        browser = None
-        context = None
-        page = None
         html = None
         try:
-            with sync_playwright() as p:
-                try:
-                    browser = p.chromium.launch(headless=True)
-                    context = browser.new_context(
-                        user_agent=PLAYWRIGHT_USER_AGENT,
-                        locale="tr-TR",
-                    )
-                    page = context.new_page()
-                    page.set_default_timeout(wait_timeout_ms)
-                    page.set_default_navigation_timeout(nav_timeout_ms)
+            if _browser_is_connected(browser):
+                html = _run_playwright_page(
+                    browser=browser,
+                    url=url,
+                    wait_js=wait_js,
+                    nav_timeout_ms=nav_timeout_ms,
+                    wait_timeout_ms=wait_timeout_ms,
+                )
+            else:
+                from playwright.sync_api import sync_playwright
 
-                    page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
-                    if page.is_closed():
-                        raise RuntimeError("Sayfa navigasyon sırasında kapandı")
-
+                local_browser = None
+                with sync_playwright() as p:
                     try:
-                        page.wait_for_function(wait_js, timeout=wait_timeout_ms)
-                    except Exception:
-                        if page.is_closed():
-                            raise RuntimeError("Sayfa fiyat beklenirken kapandı")
-                        try:
-                            page.wait_for_load_state("networkidle", timeout=5000)
-                        except Exception:
-                            pass
-                        if not page.is_closed():
-                            page.wait_for_timeout(1500)
-
-                    if page.is_closed():
-                        raise RuntimeError("Sayfa içerik alınmadan kapandı")
-                    html = page.content()
-                finally:
-                    if page is not None:
-                        try:
-                            if not page.is_closed():
-                                page.close()
-                        except Exception:
-                            pass
-                    if context is not None:
-                        try:
-                            context.close()
-                        except Exception:
-                            pass
-                    if browser is not None:
-                        try:
-                            browser.close()
-                        except Exception:
-                            pass
+                        local_browser = p.chromium.launch(headless=True)
+                        html = _run_playwright_page(
+                            browser=local_browser,
+                            url=url,
+                            wait_js=wait_js,
+                            nav_timeout_ms=nav_timeout_ms,
+                            wait_timeout_ms=wait_timeout_ms,
+                        )
+                    finally:
+                        if local_browser is not None:
+                            try:
+                                local_browser.close()
+                            except Exception:
+                                pass
 
             if html and html.strip():
                 if _is_cloudflare_block(html):
@@ -472,9 +580,10 @@ def fetch_html_playwright(
     raise RuntimeError(f"{max_retries} deneme sonunda Playwright başarısız: {last_err}")
 
 
-def check_source(kaynak: dict):
+def check_source(kaynak: dict, browser=None, browser_provider=None):
     url = kaynak.get("url", "")
     method = kaynak.get("cekme_yontemi", "auto")
+    ek_maliyet = float(kaynak.get("ek_maliyet_tl", 0) or 0)
     html = None
     err_reason = None
 
@@ -485,16 +594,26 @@ def check_source(kaynak: dict):
                 timeout=15,
                 headers={"User-Agent": PLAYWRIGHT_USER_AGENT},
             )
-            if r.status_code == 200 and r.text.strip():
-                html = r.text
+            if r.status_code == 200 and r.text.strip() and not _is_cloudflare_block(r.text):
+                price, reason = extract_price_from_html(r.text, kaynak)
+                if price is not None:
+                    return price + ek_maliyet, reason
+                err_reason = reason
+                if method == "requests":
+                    return None, reason
+            elif _is_cloudflare_block(r.text):
+                err_reason = "Cloudflare engeli (HTTP)"
             else:
                 err_reason = f"HTTP {r.status_code}"
         except Exception as exc:
             err_reason = f"requests hatası: {exc}"
 
-    if (html is None or method == "playwright") and method != "requests":
+    if method != "requests":
         try:
-            html = fetch_html_playwright(url, kaynak=kaynak)
+            active_browser = browser
+            if active_browser is None and browser_provider is not None:
+                active_browser = browser_provider.get_browser()
+            html = fetch_html_playwright(url, kaynak=kaynak, browser=active_browser)
         except Exception as exc:
             return None, f"Playwright yedeği başarısız ({err_reason or 'zorunlu'}): {exc}"
 
@@ -504,7 +623,7 @@ def check_source(kaynak: dict):
     price, reason = extract_price_from_html(html, kaynak)
     if price is None:
         return None, reason
-    return price + float(kaynak.get("ek_maliyet_tl", 0) or 0), reason
+    return price + ek_maliyet, reason
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -880,11 +999,11 @@ def kontrol():
     SON_KONTROL = time.time()
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     sonuclar = []
-    with sqlite3.connect(DB_PATH) as conn:
+    with sqlite3.connect(DB_PATH) as conn, _LazyPlaywrightBrowser() as pw_pool:
         for k in cfg.get("kaynaklar", []):
             if not k.get("aktif"):
                 continue
-            price, reason = check_source(k)
+            price, reason = check_source(k, browser_provider=pw_pool)
             gram = float(k.get("gram") or 0)
             if price is None or gram <= 0:
                 conn.execute(

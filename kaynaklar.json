@@ -54,7 +54,7 @@
       "form": "kulce",
       "gram": 50,
       "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
-      "cekme_yontemi": "playwright",
+      "cekme_yontemi": "auto",
       "odeme_secenegi": "kredi_karti_tek_cekim",
       "teslimat_secenegi": "sigortali_kargo",
       "haric_tut": [
@@ -190,7 +190,7 @@
       "form": "kulce",
       "gram": 100,
       "url": "https://rimagold.com.tr/urunler/nadirgold-100-gr-gumus-kulce",
-      "cekme_yontemi": "playwright",
+      "cekme_yontemi": "auto",
       "odeme_secenegi": "kredi_karti_tek_cekim",
       "teslimat_secenegi": "sigortali_kargo",
       "haric_tut": [
@@ -212,7 +212,7 @@
       "form": "kulce",
       "gram": 250,
       "url": "https://rimagold.com.tr/urunler/nadirgold-250-gr-gumus-kulce",
-      "cekme_yontemi": "playwright",
+      "cekme_yontemi": "auto",
       "odeme_secenegi": "kredi_karti_tek_cekim",
       "teslimat_secenegi": "sigortali_kargo",
       "haric_tut": [
@@ -234,7 +234,7 @@
       "form": "kulce",
       "gram": 500,
       "url": "https://rimagold.com.tr/urunler/nadirgold-500-gr-gumus-kulce",
-      "cekme_yontemi": "playwright",
+      "cekme_yontemi": "auto",
       "odeme_secenegi": "kredi_karti_tek_cekim",
       "teslimat_secenegi": "sigortali_kargo",
       "haric_tut": [

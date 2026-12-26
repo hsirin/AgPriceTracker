@@ -42,50 +42,51 @@ def collect_live_records(cfg: dict, start_id: int = 1) -> list[dict]:
     next_id = start_id
     out: list[dict] = []
 
-    for k in cfg.get("kaynaklar", []):
-        if not k.get("aktif"):
-            continue
-        kid = str(k.get("id", ""))
-        ad = str(k.get("ad", kid))
-        gram = float(k.get("gram") or 0)
-        try:
-            price, reason = panel.check_source(k)
-        except Exception as exc:
-            price, reason = None, f"Beklenmeyen hata: {exc}"
+    with panel._LazyPlaywrightBrowser() as pw_pool:
+        for k in cfg.get("kaynaklar", []):
+            if not k.get("aktif"):
+                continue
+            kid = str(k.get("id", ""))
+            ad = str(k.get("ad", kid))
+            gram = float(k.get("gram") or 0)
+            try:
+                price, reason = panel.check_source(k, browser_provider=pw_pool)
+            except Exception as exc:
+                price, reason = None, f"Beklenmeyen hata: {exc}"
 
-        if price is None or gram <= 0:
-            out.append(
-                {
-                    "id": next_id,
-                    "ts": ts,
-                    "kaynak_id": kid,
-                    "ad": ad,
-                    "gram": gram,
-                    "fiyat_tl": None,
-                    "gram_tl": None,
-                    "durum": "HATA",
-                    "not_msg": str(reason or "Fiyat alınamadı"),
-                }
-            )
-            print(f"[build_pages] {kid}: HATA — {reason}")
-        else:
-            fiyat_tl = round(float(price), 2)
-            gram_tl = round(fiyat_tl / gram, 4)
-            out.append(
-                {
-                    "id": next_id,
-                    "ts": ts,
-                    "kaynak_id": kid,
-                    "ad": ad,
-                    "gram": gram,
-                    "fiyat_tl": fiyat_tl,
-                    "gram_tl": gram_tl,
-                    "durum": "OK",
-                    "not_msg": str(reason or "OK"),
-                }
-            )
-            print(f"[build_pages] {kid}: OK — {fiyat_tl:.2f} TL ({reason})")
-        next_id += 1
+            if price is None or gram <= 0:
+                out.append(
+                    {
+                        "id": next_id,
+                        "ts": ts,
+                        "kaynak_id": kid,
+                        "ad": ad,
+                        "gram": gram,
+                        "fiyat_tl": None,
+                        "gram_tl": None,
+                        "durum": "HATA",
+                        "not_msg": str(reason or "Fiyat alınamadı"),
+                    }
+                )
+                print(f"[build_pages] {kid}: HATA — {reason}")
+            else:
+                fiyat_tl = round(float(price), 2)
+                gram_tl = round(fiyat_tl / gram, 4)
+                out.append(
+                    {
+                        "id": next_id,
+                        "ts": ts,
+                        "kaynak_id": kid,
+                        "ad": ad,
+                        "gram": gram,
+                        "fiyat_tl": fiyat_tl,
+                        "gram_tl": gram_tl,
+                        "durum": "OK",
+                        "not_msg": str(reason or "OK"),
+                    }
+                )
+                print(f"[build_pages] {kid}: OK — {fiyat_tl:.2f} TL ({reason})")
+            next_id += 1
     return out
 
 

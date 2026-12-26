@@ -918,3 +918,141 @@ def test_pages_workflow_yaml_structure():
         ):
             assert snippet in content, f"Missing expected workflow snippet: {snippet}"
 
+
+def test_extract_price_rima_track_add_to_cart_fallback_and_precedence():
+    cart_snippet = """
+    <form class="inline-block" action="https://rimagold.com.tr/cart/store/652"
+          x-data="{
+              id: '652',
+              quantity: 1,
+              submit() {
+                  window.trackAddToCart({
+                      id: this.id,
+                      sku: 'N88-0050-749',
+                      name: '50 Gr NadirGold Gümüş Külçe',
+                      brand: 'NadirGold',
+                      item_category: 'Gümüş',
+                      price: 4982.81,
+                      quantity: this.quantity
+                  });
+              }
+          }">
+    </form>
+    """
+    kaynak = {
+        "id": "rima_50g",
+        "ad": "Rima Gold 50g NadirGold Gümüş Külçe",
+        "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
+        "haric_tut": ["gel-al", "gel al", "mağazadan teslim", "havale", "eft"],
+    }
+    price, reason = panel.extract_price_from_html(cart_snippet, kaynak)
+    assert price == 4982.81
+    assert reason == "OK (Rima trackAddToCart)"
+
+    # Satış Fiyatı + .price must take precedence over trackAddToCart
+    both_sales_and_cart = (
+        '<div class="text-[22px]"><span>Satış Fiyatı</span>'
+        '<span class="price">5.010,25₺</span></div>'
+        + cart_snippet
+    )
+    p_sales, r_sales = panel.extract_price_from_html(both_sales_and_cart, kaynak)
+    assert p_sales == 5010.25
+    assert r_sales == "OK (Rima Satış Fiyatı - .price)"
+
+    # Sigortalı Kargo table must take precedence over both Satış Fiyatı and trackAddToCart
+    all_three = (
+        "<table><tr><th>Teslimat</th><th>Kredi Kartı</th></tr>"
+        "<tr><td>Sigortalı Kargo</td><td>5.055,00 TL</td></tr></table>"
+        + both_sales_and_cart
+    )
+    p_tbl, r_tbl = panel.extract_price_from_html(all_three, kaynak)
+    assert p_tbl == 5055.00
+    assert "Sigortalı Kargo" in r_tbl
+
+    # Blocked terms inside trackAddToCart payload must be rejected
+    blocked_cart = """
+    <script>
+      window.trackAddToCart({
+        name: '50 Gr Gel-Al Gümüş Külçe',
+        price: 4100.00
+      });
+    </script>
+    """
+    assert panel.extract_price_from_html(blocked_cart, kaynak)[0] is None
+
+
+def test_check_source_auto_mode_fast_path_and_playwright_fallbacks():
+    kaynak = {
+        "id": "rima_50g",
+        "ad": "Rima Gold 50g NadirGold Gümüş Külçe",
+        "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
+        "cekme_yontemi": "auto",
+        "haric_tut": ["gel-al", "gel al", "mağazadan teslim", "havale", "eft"],
+    }
+    valid_html = (
+        "<script>window.trackAddToCart({ name: '50 Gr Gümüş', price: 4982.81 });</script>"
+    )
+    cf_html = "<html><title>Attention Required! | Cloudflare</title><body>Sorry, you have been blocked</body></html>"
+
+    # 1. HTTP 200 with valid price skips Playwright completely
+    fake_resp_ok = SimpleNamespace(status_code=200, text=valid_html)
+    with patch.object(panel.requests, "get", return_value=fake_resp_ok), patch.object(
+        panel, "fetch_html_playwright"
+    ) as mock_pw:
+        price, reason = panel.check_source(kaynak)
+    assert price == 4982.81
+    assert reason == "OK (Rima trackAddToCart)"
+    mock_pw.assert_not_called()
+
+    # 2. HTTP 403 Cloudflare falls back to Playwright
+    fake_resp_403 = SimpleNamespace(status_code=403, text=cf_html)
+    with patch.object(panel.requests, "get", return_value=fake_resp_403), patch.object(
+        panel, "fetch_html_playwright", return_value=valid_html
+    ) as mock_pw:
+        price, reason = panel.check_source(kaynak)
+    assert price == 4982.81
+    assert reason == "OK (Rima trackAddToCart)"
+    mock_pw.assert_called_once()
+
+    # 3. HTTP 200 without parseable price falls back to Playwright
+    fake_resp_empty = SimpleNamespace(status_code=200, text="<html><body>Yükleniyor</body></html>")
+    with patch.object(panel.requests, "get", return_value=fake_resp_empty), patch.object(
+        panel, "fetch_html_playwright", return_value=valid_html
+    ) as mock_pw:
+        price, reason = panel.check_source(kaynak)
+    assert price == 4982.81
+    assert reason == "OK (Rima trackAddToCart)"
+    mock_pw.assert_called_once()
+
+
+def test_fetch_html_playwright_reuses_shared_browser_without_closing_it():
+    events = []
+    page = _FakePage(
+        {"html": "<script>window.trackAddToCart({ name: '50 Gr', price: 4982.81 });</script>"},
+        events,
+    )
+    ctx = _FakeContext(page, events)
+    shared_browser = _FakeBrowser(ctx, events)
+    shared_browser.is_connected = lambda: True
+
+    kaynak = {
+        "id": "rima_50g",
+        "ad": "Rima Gold 50g",
+        "url": "https://rimagold.com.tr/urunler/nadirgold-50-gr-gumus-kulce",
+        "haric_tut": ["gel-al", "havale", "eft"],
+    }
+    html = panel.fetch_html_playwright(
+        kaynak["url"],
+        kaynak=kaynak,
+        max_retries=2,
+        retry_delay_sec=0,
+        browser=shared_browser,
+    )
+    assert "4982.81" in html
+    assert ("page.close",) in events
+    assert ("context.close",) in events
+    assert ("browser.close",) not in events, "Shared browser must not be closed by fetch_html_playwright"
+    wait_calls = [e[1] for e in events if e[0] == "wait_for_function"]
+    assert wait_calls and "trackAddToCart" in wait_calls[0]
+
+
